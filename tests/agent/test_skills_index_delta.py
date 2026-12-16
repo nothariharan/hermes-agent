@@ -83,3 +83,25 @@ def test_long_lived_agent_is_told_each_skill_change_once(tmp_path, monkeypatch):
     assert "terraform-ops" in _turn(agent, prompt, history)
     rebuilt = "Identity.\n\n" + pb.build_skills_system_prompt()
     assert _turn(agent, rebuilt, history) == "" and _turn(_agent(tmp_path), rebuilt, history) == ""
+
+
+def test_unchanged_skill_files_are_not_reread_each_turn_but_an_edit_is_seen(tmp_path, monkeypatch):
+    """Every turn re-checks the index; a skill file whose signature settled and did not change
+    is not read and hashed again (the check is a stat), while an edit still reaches the index."""
+    import utils.files as uf
+
+    skills = _home(tmp_path, monkeypatch)
+    for i in range(5):
+        _write_skill(skills, f"ops-{i}", "Run containers.")
+    monkeypatch.setattr(uf, "RACY_MTIME_WINDOW_NS", 0)  # every file counts as settled
+    agent, history = _agent(tmp_path), []
+    prompt = "Identity.\n\n" + pb.build_skills_system_prompt()
+    reads = []
+    real_digest = uf._file_digest
+    monkeypatch.setattr(uf, "_file_digest", lambda path: reads.append(str(path)) or real_digest(path))
+    assert _turn(agent, prompt, history) == "" and _turn(agent, prompt, history) == ""
+    assert reads == []
+
+    _write_skill(skills, "ops-3", "Plan infra.")  # a different size: changed even within one mtime tick
+    assert "    - ops-3: Plan infra." in pb.build_skills_system_prompt()
+    assert [r for r in reads if "ops-3" in r] and not [r for r in reads if "ops-1" in r]
